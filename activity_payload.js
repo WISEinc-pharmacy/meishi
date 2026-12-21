@@ -78,11 +78,17 @@ export function findFacilityDuplicates(name, phone, facilities) {
  */
 export function buildFacilityRequest(input, email) {
   const i = input || {};
+  const raw = {
+    name: String(i.name == null ? '' : i.name),
+    phone: String(i.phone == null ? '' : i.phone),
+    area: String(i.area == null ? '' : i.area),
+    kubun: String(i.kubun == null ? '' : i.kubun)
+  };
   const request = {
-    name: String(i.name == null ? '' : i.name).trim(),
-    phone: String(i.phone == null ? '' : i.phone).trim(),
-    area: String(i.area == null ? '' : i.area).trim(),
-    kubun: String(i.kubun == null ? '' : i.kubun).trim(),
+    name: raw.name.trim(),
+    phone: raw.phone.normalize('NFKC').trim(),
+    area: raw.area.trim(),
+    kubun: raw.kubun.trim(),
     status: 'pending',
     createdBy: String(email == null ? '' : email).trim()
   };
@@ -91,6 +97,32 @@ export function buildFacilityRequest(input, email) {
     if (!request[key]) throw new Error(labels[key] + 'を入力してください');
   }
   if (!request.createdBy) throw new Error('ログイン情報が取れません（createdBy は必須）');
+
+  const limits = { name: 100, phone: 20, area: 50, kubun: 50 };
+  for (const key of ['name', 'phone', 'area', 'kubun']) {
+    if (Array.from(request[key]).length > limits[key]) {
+      throw new Error(labels[key] + 'は' + limits[key] + '文字以内で入力してください');
+    }
+  }
+
+  for (const key of ['name', 'area', 'kubun']) {
+    const normalized = request[key].normalize('NFKC');
+    const startsWithTabOrCr = /^[ \u3000]*[\t\r]/u.test(raw[key]);
+    if (startsWithTabOrCr || /^[=+\-@\t\r]/u.test(normalized)) {
+      throw new Error(labels[key] + 'の先頭に = + - @、タブ、CR は使えません');
+    }
+  }
+
+  if (/[<>"'`\\]/u.test(request.name)) {
+    throw new Error('施設名に < > " \' ` \\ は使えません');
+  }
+  if (/[\u0000-\u001F\u007F]/u.test(raw.name)) {
+    throw new Error('施設名に制御文字は使えません');
+  }
+  const normalizedPhoneInput = raw.phone.normalize('NFKC');
+  if (/[^0-9()+ \-]/u.test(normalizedPhoneInput) || !/^\+?[0-9() \-]+$/u.test(request.phone)) {
+    throw new Error('電話番号には数字と - ( ) + 半角スペースのみ使えます（+ は先頭のみ）');
+  }
   return request;
 }
 

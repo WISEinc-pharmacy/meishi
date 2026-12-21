@@ -931,7 +931,7 @@ function renderList(){
   const area=$('#listArea');
   if(!filtered.length){ area.innerHTML='<div class="muted" style="padding:24px;text-align:center">該当する名刺がありません</div>'; return; }
   area.innerHTML=filtered.map(c=>{const receivedDate=CF().formatReceivedDate(c.receivedDate);return `
-    <div class="card item" onclick="openDetail('${c.id}')">
+    <div class="card item" data-id="${esc(c.id)}">
       ${c.thumb?`<img class="thumb" src="${esc(c.thumb)}" alt="">`:`<div class="thumb"></div>`}
       <div>
         <div class="nm">${esc(c.name||'(無名)')}</div>
@@ -941,6 +941,7 @@ function renderList(){
       <div class="sp"></div>
       <span class="pill ${stageCls(c.status)}">${esc(stageLabel(c.status))}</span>
     </div>`;}).join('');
+  area.querySelectorAll('.item[data-id]').forEach(el=>el.onclick=()=>openDetail(el.dataset.id));
 }
 
 // ===== 詳細 =====
@@ -966,10 +967,14 @@ window.openDetail=function(id){
     ${kv('登録者',c.createdByName)}
     <div class="row" style="justify-content:flex-end;margin-top:16px">
       <button class="btn sec" onclick="this.closest('.overlay').remove()">閉じる</button>
-      ${editable?`<button class="btn" onclick="editCard('${c.id}')">編集</button>`:''}
-      ${editable?`<button class="btn danger" onclick="delCard('${c.id}')">削除</button>`:''}
+      ${editable?`<button class="btn edit-card-btn" data-id="${esc(c.id)}">編集</button>`:''}
+      ${editable?`<button class="btn danger delete-card-btn" data-id="${esc(c.id)}">削除</button>`:''}
     </div></div>`;
   $('#detailMount').appendChild(m);
+  const editBtn=m.querySelector('.edit-card-btn');
+  if(editBtn) editBtn.onclick=()=>editCard(editBtn.dataset.id);
+  const deleteBtn=m.querySelector('.delete-card-btn');
+  if(deleteBtn) deleteBtn.onclick=()=>delCard(deleteBtn.dataset.id);
   // 原本画像（表/裏）は別コレクションから遅延ロードしてサムネと差し替え
   if(c.hasImage||c.thumb||c.hasBack){
     db.collection('cardImages').doc(c.id).get().then(d=>{
@@ -1253,7 +1258,7 @@ function renderFacilities(){
   $('#facCount').textContent=`全 ${facilities.length} 施設`+((q||fa||ft||fs)?`（${hit.length} 件ヒット）`:'');
   if(!hit.length){ area.innerHTML='<div class="muted" style="padding:24px;text-align:center">該当する施設がありません</div>'; return; }
   area.innerHTML=hit.map(f=>`
-    <div class="card fitem" onclick="openFacility('${esc(f.id)}')">
+    <div class="card fitem" data-id="${esc(f.id)}">
       <div style="min-width:0">
         <div class="nm">${esc(f.name||'(名称未設定)')}</div>
         <div class="sub">${esc(f.area||'')}${f.type?' / '+esc(f.type):''}${f.tel?' / '+esc(f.tel):''}</div>
@@ -1263,6 +1268,7 @@ function renderFacilities(){
       ${f.nextVisitDate?`<span class="pill" style="background:#e9f6ff;color:#1f7fa6">次回訪問 ${esc(f.nextVisitDate)}</span>`:''}
       <span class="pill ${facStageCls(f.stage)}">${esc(facStageLabel(f.stage))}</span>
     </div>`).join('');
+  area.querySelectorAll('.fitem[data-id]').forEach(el=>el.onclick=()=>openFacility(el.dataset.id));
 }
 
 // その施設に紐づく名刺（cards は起動時に全件ロード済みなので手元で絞る＝追加クエリ不要）
@@ -1285,7 +1291,7 @@ window.openFacility=async function(docId){
       <button type="button" class="btn sec sm" id="nextVisitSaveBtn" style="margin-left:6px">保存</button>
     </div></div>
     <p class="muted" style="margin:2px 0 0">活動記録（下の「活動を記録」）とは別に、ここで直接セットできます。保存後、台帳への反映まで少し時間がかかります。</p>
-    <button class="btn" style="width:100%;margin:14px 0" onclick="openActivityForm('${esc(docId)}')">活動を記録</button>
+    <button class="btn open-activity-btn" data-id="${esc(docId)}" style="width:100%;margin:14px 0">活動を記録</button>
     <h3 style="font-size:14px;margin:14px 0 6px">この施設の名刺（${mine.length}）</h3>
     ${mine.length? mine.map(c=>`<div class="kv"><div class="k">${esc(c.title||'—')}</div><div class="v">${esc(c.name||'')}</div></div>`).join('')
                  : '<p class="muted" style="margin:0">紐づく名刺はまだありません</p>'}
@@ -1295,6 +1301,8 @@ window.openFacility=async function(docId){
       <button class="btn sec" onclick="this.closest('.overlay').remove()">閉じる</button>
     </div></div>`;
   $('#detailMount').appendChild(m);
+  const activityBtn=m.querySelector('.open-activity-btn');
+  activityBtn.onclick=()=>openActivityForm(activityBtn.dataset.id);
   m.querySelector('#nextVisitSaveBtn').onclick=()=>saveNextVisitDate(docId,fkey,m.querySelector('#nextVisitInput').value);
   renderActivityHistory(fkey, m.querySelector('#actHist'));
 };
