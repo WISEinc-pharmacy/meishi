@@ -108,6 +108,7 @@
   .filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
   .filters .wide{grid-column:1 / -1}
   .filters select,.filters input{padding:12px}
+  .facility-only-action{min-height:44px}
   .fitem{display:flex;gap:10px;align-items:center;padding:14px 12px;cursor:pointer}
   .fitem .nm{font-weight:700;font-size:15px}
   .fitem .sub{font-size:12px;color:var(--sub)}
@@ -271,7 +272,10 @@
     <div class="card pad" style="margin-bottom:12px">
       <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
         <h3 style="font-size:14px;margin:0">最近の記録</h3>
-        <button class="btn sec sm" id="actCsvBtn" style="flex:none">商談ログ用CSV</button>
+        <div class="row" style="gap:8px;justify-content:flex-end">
+          <button class="btn sec facility-only-action hidden" id="facilityOnlyRegisterBtn" style="flex:none">＋ 施設だけ登録</button>
+          <button class="btn sec sm" id="actCsvBtn" style="flex:none">商談ログ用CSV</button>
+        </div>
       </div>
       <div id="recentBox" class="muted" style="margin-top:10px">読み込み中…</div>
     </div>
@@ -410,6 +414,7 @@ function openHelp(){
     <h3 style="margin:16px 0 6px;font-size:15px">🏢 新しい施設を登録する<span class="muted" style="font-weight:400;font-size:12px">（admin・editor・2026-11-12追加）</span></h3>
     <ol style="margin:0 0 4px 18px;padding:0;line-height:1.9">
       <li>名刺の登録・編集画面で「<b>施設</b>」のプルダウンから「<b>＋ 新規施設として登録</b>」を選ぶ</li>
+      <li>名刺を登録しない場合は「<b>営業活動</b>」タブの「<b>＋ 施設だけ登録</b>」から登録できる</li>
       <li>施設名・電話番号・エリア・種別の<b>4項目</b>を入力する（すべて必須）</li>
       <li>同じ電話番号・似た名前の施設が既にあると<b>⚠️警告</b>が出る。「<b>別の事業者として登録</b>」（本当に別なら）または「<b>キャンセル</b>」を選ぶ</li>
       <li>「保存する」を押すと、営業管理スプレッドシートの施設台帳へ<b>自動で反映</b>される（スプレッドシートを開く必要はない）</li>
@@ -568,6 +573,7 @@ function applyPermissions(){
   const isAdmin = userRole==='admin';
   const editable = canEdit();
   document.querySelector('.tab[data-tab="capture"]').style.display = editable ? '' : 'none';
+  $('#facilityOnlyRegisterBtn').classList.toggle('hidden', !editable);
   $('#permBtn').classList.toggle('hidden', !isAdmin);
   // キー登録ボタンは「admin かつ キー未設定」のときだけ表示（設定済みなら隠す）
   $('#keyBtn').classList.toggle('hidden', !(isAdmin && !geminiKey));
@@ -845,11 +851,12 @@ $('#cardForm').onsubmit=async e=>{
     const isNewFacility=f.facilityKey && f.facilityKey.value==='__new__';
     let newFacility=null;
     if(isNewFacility){
-      newFacility={
-        name:f.newFacilityName.value.trim(), phone:f.newFacilityPhone.value.trim(),
-        area:f.newFacilityArea.value, kubun:f.newFacilityKubun.value.trim()
-      };
-      if(!newFacility.name||!newFacility.phone||!newFacility.area||!newFacility.kubun) throw new Error('新規施設の4項目をすべて入力してください');
+      const api=MA();
+      if(!api || typeof api.buildFacilityRequest!=='function') throw new Error('読み込みが完了していません。画面を再読み込みしてからもう一度お試しください。');
+      newFacility=api.buildFacilityRequest({
+        name:f.newFacilityName.value, phone:f.newFacilityPhone.value,
+        area:f.newFacilityArea.value, kubun:f.newFacilityKubun.value
+      },currentUser.email);
       clearTimeout(newFacilityDupTimer);
       renderNewFacilityDuplicates();
       if(newFacilityDupHasMatch && !newFacilityDupConfirmed) throw new Error('重複の可能性がある施設があります。「別の事業者として登録」または「キャンセル」を選んでください');
@@ -880,7 +887,7 @@ $('#cardForm').onsubmit=async e=>{
     if(pendingBack){ backFull=await blobToResizedDataUrl(pendingBack,1024,0.78); rec.hasBack=true; }
     if(isNewFacility){
       await db.collection('facility_requests').add({
-        ...newFacility, status:'pending', createdBy:currentUser.email,
+        ...newFacility,
         createdAt:firebase.firestore.FieldValue.serverTimestamp()
       });
     }
@@ -1072,6 +1079,150 @@ function fillCardFacilitySelect(){
   }
   toggleNewFacilityForm();
 }
+
+// ===== 名刺なしの施設登録（admin/editorのみ）=====
+let facilityOnlySaving=false, facilityOnlyDupTimer=null;
+let facilityOnlyDupConfirmed=false, facilityOnlyDupHasMatch=false;
+
+function closeFacilityOnlyModal(overlay){
+  if(facilityOnlySaving) return;
+  clearTimeout(facilityOnlyDupTimer);
+  overlay.remove();
+}
+
+function showFacilityOnlyLoadError(overlay){
+  const err=overlay.querySelector('#facilityOnlyErr');
+  err.textContent='施設一覧の読み込みが完了していないため、重複チェックができません。読み込み完了後に開き直してください。';
+  err.classList.remove('hidden');
+  overlay.querySelector('#facilityOnlySave').disabled=true;
+}
+
+function renderFacilityOnlyDuplicates(overlay){
+  const form=overlay.querySelector('#facilityOnlyForm'), box=overlay.querySelector('#facilityOnlyDupWarn');
+  if(!facLoaded){
+    facilityOnlyDupHasMatch=false;
+    showFacilityOnlyLoadError(overlay);
+    return {phoneMatches:[],nameMatches:[]};
+  }
+  const name=form.name.value.trim(), phone=form.phone.value.trim();
+  if(!name && !phone){ box.classList.add('hidden'); facilityOnlyDupHasMatch=false; return {phoneMatches:[],nameMatches:[]}; }
+  const hits=facilityDuplicateResult(name,phone);
+  const phoneSet=new Set(hits.phoneMatches);
+  const matched=[...hits.phoneMatches,...hits.nameMatches.filter(x=>!phoneSet.has(x))];
+  facilityOnlyDupHasMatch=matched.length>0;
+  if(!matched.length){ box.classList.add('hidden'); return hits; }
+  const names=matched.slice(0,5).map(x=>esc(x.name||x.id)).join('・');
+  box.innerHTML=`⚠️ <b>${names}</b>一致。既に登録されている可能性があります。<br>`+
+    `<div class="row" style="gap:8px;margin-top:8px">`+
+    `<button type="button" class="btn sec facility-only-action" id="facilityOnlyDupCancel">キャンセル</button>`+
+    `<button type="button" class="btn facility-only-action" id="facilityOnlyDupProceed">別の事業者として登録</button>`+
+    `</div>`;
+  box.classList.remove('hidden');
+  overlay.querySelector('#facilityOnlyDupProceed').onclick=()=>{
+    facilityOnlyDupConfirmed=true;
+    box.innerHTML=`✅ 確認済み：別の事業者として登録します（${names}とは別）。`;
+  };
+  overlay.querySelector('#facilityOnlyDupCancel').onclick=()=>{
+    if(facilityOnlySaving) return;
+    form.name.value=''; form.phone.value='';
+    facilityOnlyDupConfirmed=false; facilityOnlyDupHasMatch=false;
+    box.classList.add('hidden'); form.name.focus();
+  };
+  return hits;
+}
+
+function onFacilityOnlyInput(overlay){
+  facilityOnlyDupConfirmed=false;
+  clearTimeout(facilityOnlyDupTimer);
+  const box=overlay.querySelector('#facilityOnlyDupWarn');
+  if(!facLoaded){ showFacilityOnlyLoadError(overlay); return; }
+  const form=overlay.querySelector('#facilityOnlyForm');
+  if(!form.name.value.trim() && !form.phone.value.trim()){
+    facilityOnlyDupHasMatch=false; box.classList.add('hidden'); return;
+  }
+  box.textContent='重複がないかチェックしています…';
+  box.classList.remove('hidden');
+  facilityOnlyDupTimer=setTimeout(()=>renderFacilityOnlyDuplicates(overlay),300);
+}
+
+window.openFacilityOnlyRegister=function(){
+  if(!canEdit()){ toast('施設登録ができるのは admin / editor のみです'); return; }
+  facilityOnlySaving=false; facilityOnlyDupConfirmed=false; facilityOnlyDupHasMatch=false;
+  const areaSource=$('#cardForm [name="newFacilityArea"]');
+  const areaOptions=areaSource?areaSource.innerHTML:'<option value="">選択してください</option>';
+  const ready=facLoaded;
+  const m=document.createElement('div'); m.className='overlay';
+  m.onclick=e=>{ if(e.target===m && !facilityOnlySaving) closeFacilityOnlyModal(m); };
+  m.innerHTML=`<div class="modal pad">
+    <div class="row" style="align-items:center;margin-bottom:12px">
+      <h2 style="margin:0;flex:1;font-size:18px">施設だけ登録</h2>
+      <button type="button" class="btn sec facility-only-action facility-only-close">閉じる</button>
+    </div>
+    <p class="muted" style="margin:0 0 14px">名刺を作らず、施設台帳への登録申請だけを送ります。</p>
+    <form id="facilityOnlyForm">
+      <div id="facilityOnlyErr" class="dupbox ${ready?'hidden':''}">${ready?'':'施設一覧の読み込みが完了していないため、重複チェックができません。読み込み完了後に開き直してください。'}</div>
+      <div id="facilityOnlyDupWarn" class="dupbox hidden"></div>
+      <div class="grid2">
+        <div class="fg"><label class="f">施設名 *</label><input name="name" required></div>
+        <div class="fg"><label class="f">電話番号 *</label><input name="phone" required inputmode="tel"></div>
+        <div class="fg"><label class="f">エリア *</label><select name="area" required>${areaOptions}</select></div>
+        <div class="fg"><label class="f">種別 *</label><input name="kubun" list="facilityKubunOptions" required></div>
+      </div>
+      <div class="row" style="gap:8px;justify-content:flex-end;margin-top:6px">
+        <button type="button" class="btn sec facility-only-action facility-only-close">キャンセル</button>
+        <button type="submit" class="btn facility-only-action" id="facilityOnlySave"${ready?'':' disabled'}>登録する</button>
+      </div>
+    </form></div>`;
+  $('#detailMount').appendChild(m);
+  m.querySelectorAll('.facility-only-close').forEach(btn=>btn.onclick=()=>closeFacilityOnlyModal(m));
+  ['name','phone'].forEach(n=>m.querySelector(`[name="${n}"]`).addEventListener('input',()=>onFacilityOnlyInput(m)));
+  m.querySelector('#facilityOnlyForm').onsubmit=e=>saveFacilityOnly(e,m);
+  m.querySelector('[name="name"]').focus();
+};
+
+async function saveFacilityOnly(e,overlay){
+  e.preventDefault();
+  if(facilityOnlySaving) return;
+  const form=e.target, btn=overlay.querySelector('#facilityOnlySave'), err=overlay.querySelector('#facilityOnlyErr');
+  err.classList.add('hidden');
+  const api=MA();
+  if(!api || typeof api.buildFacilityRequest!=='function'){
+    err.textContent='読み込みが完了していません。画面を再読み込みしてからもう一度お試しください。';
+    err.classList.remove('hidden'); return;
+  }
+  if(!facLoaded){ showFacilityOnlyLoadError(overlay); return; }
+  let payload;
+  try{
+    payload=api.buildFacilityRequest({
+      name:form.name.value, phone:form.phone.value, area:form.area.value, kubun:form.kubun.value
+    },currentUser.email);
+    clearTimeout(facilityOnlyDupTimer);
+    renderFacilityOnlyDuplicates(overlay);
+    if(facilityOnlyDupHasMatch && !facilityOnlyDupConfirmed){
+      throw new Error('重複の可能性がある施設があります。「別の事業者として登録」または「キャンセル」を選んでください');
+    }
+  }catch(ex){ err.textContent=ex.message; err.classList.remove('hidden'); return; }
+  facilityOnlySaving=true;
+  overlay.querySelectorAll('button').forEach(b=>{ b.disabled=true; });
+  btn.textContent='保存中…';
+  try{
+    await db.collection('facility_requests').add({
+      ...payload, createdAt:firebase.firestore.FieldValue.serverTimestamp()
+    });
+    overlay.remove();
+    toast('施設の登録を受け付けました。施設台帳への反映まで少し時間がかかります');
+  }catch(ex){
+    err.textContent='保存失敗: '+(ex.code||ex.message); err.classList.remove('hidden');
+  }finally{
+    facilityOnlySaving=false;
+    if(overlay.isConnected){
+      overlay.querySelectorAll('button').forEach(b=>{ b.disabled=false; });
+      btn.disabled=!facLoaded; btn.textContent='登録する';
+    }
+  }
+}
+
+$('#facilityOnlyRegisterBtn').onclick=()=>window.openFacilityOnlyRegister();
 
 ['#facQ','#facArea','#facType','#facStage','#facSort'].forEach(s=>{
   const el=$(s); if(el) el.addEventListener('input',renderFacilities);

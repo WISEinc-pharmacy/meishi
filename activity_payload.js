@@ -72,6 +72,28 @@ export function findFacilityDuplicates(name, phone, facilities) {
   return { phoneMatches, nameMatches };
 }
 
+/**
+ * facility_requests へ保存する新規施設申請を組み立てる純粋関数。
+ * createdAt はブラウザ側で serverTimestamp() を使って追加する。
+ */
+export function buildFacilityRequest(input, email) {
+  const i = input || {};
+  const request = {
+    name: String(i.name == null ? '' : i.name).trim(),
+    phone: String(i.phone == null ? '' : i.phone).trim(),
+    area: String(i.area == null ? '' : i.area).trim(),
+    kubun: String(i.kubun == null ? '' : i.kubun).trim(),
+    status: 'pending',
+    createdBy: String(email == null ? '' : email).trim()
+  };
+  const labels = { name: '施設名', phone: '電話番号', area: 'エリア', kubun: '種別' };
+  for (const key of ['name', 'phone', 'area', 'kubun']) {
+    if (!request[key]) throw new Error(labels[key] + 'を入力してください');
+  }
+  if (!request.createdBy) throw new Error('ログイン情報が取れません（createdBy は必須）');
+  return request;
+}
+
 /** ステージ表示用のCSSクラス（①等の記号をクラス名に出さないASCIIスラッグ） */
 const STAGE_SLUG = {
   '①あいさつ': 'st-s1',
