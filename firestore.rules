@@ -63,13 +63,33 @@ service cloud.firestore {
     }
 
     // 名刺アプリからの施設追加申請。施設台帳への反映は連のAdmin SDKだけが行う。
+    // 施設台帳（スプレッドシート）へ転記されるため、入力は厳格に検査する（式インジェクション対策）。
+    // 先頭が = + - @ タブ CR（全角 ＝ ＋ － ＠ を含む）の値は拒否。
+    function safeFacilityText(v, max) {
+      return v is string && v.size() > 0 && v.size() <= max
+             && v.matches('(?s)[^=+@＝＋－＠\t\r\n 　-].*');
+    }
+    function validFacilityRequest(d) {
+      return d.keys().hasOnly(['name', 'phone', 'area', 'kubun', 'status', 'createdBy', 'createdAt'])
+             && d.keys().hasAll(['name', 'phone', 'area', 'kubun', 'status', 'createdBy', 'createdAt'])
+             && safeFacilityText(d.name, 100)
+             && safeFacilityText(d.kubun, 50)
+             && safeFacilityText(d.area, 50)
+             && d.phone is string && d.phone.size() > 0 && d.phone.size() <= 20
+             && (d.phone[0:1].matches('[0-9０-９+＋]') || d.phone[0:1] == '(' || d.phone[0:1] == '（')
+             && d.phone.matches('[0-9０-９+＋ 　－\\(\\)（）-]+')
+             && d.status == 'pending'
+             && d.createdBy == request.auth.token.email
+             && d.createdAt == request.time;
+    }
     match /facility_requests/{id} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn()
-                    && request.resource.data.status == 'pending'
-                    && request.resource.data.createdBy == request.auth.token.email;
+      // 作成は admin / editor のみ（viewer は不可）。名刺アプリの canEdit と同じ判定。
+      allow create: if canEdit() && validFacilityRequest(request.resource.data);
+      // クライアントからの更新は事実上不可（status 不変かつ変更キーなし）。同期の書き戻しは Admin SDK が行う。
       allow update: if isSignedIn() && resource.data.createdBy == request.auth.token.email
-                    && request.resource.data.status == resource.data.status;
+                    && request.resource.data.status == resource.data.status
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([]);
       allow delete: if isAdmin();
     }
 
