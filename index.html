@@ -305,7 +305,7 @@
 <!-- 活動記録と名刺フィールドの共有ロジック（各Nodeハーネスと同じファイルを読む）。
      module は defer 相当で後から実行されるが、利用するのはユーザー操作後のハンドラ内なので間に合う。 -->
 <script type="module">
-  import * as ActivityPayload from './activity_payload.js';
+  import * as ActivityPayload from './activity_payload.js'; // 本番反映時は ./activity_payload.js へ戻す
   import * as CardFields from './card_fields.js';
   window.MeishiActivity = ActivityPayload;
   window.MeishiCardFields = CardFields;
@@ -1035,7 +1035,8 @@ const priorityCls  = v => { const r=priorityRank(v); return r===3?'pri-high':r==
 const kindList  = ()=> (MA()? MA().ACTIVITY_KINDS : KIND_FALLBACK);
 
 async function openActivityTab(){
-  if(!facLoaded){ await loadFacilities(); }
+  // 開くたびに最新を読む（初回だけ読む方式だと、開いた後に台帳へ反映された施設が再読込まで出なかった）
+  await loadFacilities();
   renderFacilities();
   renderRecent();
 }
@@ -1046,12 +1047,22 @@ async function loadFacilities(){
     facilities=qs.docs.map(d=>({id:d.id,...d.data()}));
     facilities.sort((a,b)=>String(a.name||'').localeCompare(String(b.name||''),'ja'));
     facLoaded=true;
+    await loadPendingFacilities();
     fillFacilityFilters();
     fillCardFacilitySelect();
   }catch(e){
     facilities=[]; facLoaded=false;
     $('#facArea2').innerHTML='<div class="muted" style="padding:24px;text-align:center">施設リストの取得に失敗しました（'+esc(e.code||e.message)+'）</div>';
   }
+}
+
+// 台帳へ反映される前の施設申請（facility_requests の pending）。名刺登録時の「新規施設」や「施設だけ登録」の直後に見える
+let pendingReqs=[];
+async function loadPendingFacilities(){
+  try{
+    const qs=await db.collection('facility_requests').where('status','==','pending').get();
+    pendingReqs=qs.docs.map(d=>({id:d.id,...d.data()}));
+  }catch(e){ pendingReqs=[]; }
 }
 
 function fillFacilityFilters(){
@@ -1233,11 +1244,31 @@ $('#facilityOnlyRegisterBtn').onclick=()=>window.openFacilityOnlyRegister();
   const el=$(s); if(el) el.addEventListener('input',renderFacilities);
 });
 
+// 名刺登録との連動の見え方：①台帳反映待ちの施設申請 ②施設が未設定の名刺（営業活動には出ない）
+function facExtraHtml(q){
+  const m=MA(); let h='';
+  const pend=(m&&m.pendingFacilityRows)? m.pendingFacilityRows(pendingReqs,facilities) : [];
+  const pv=pend.filter(p=>!q||[p.name,p.tel].some(v=>(v||'').toLowerCase().includes(q)));
+  if(pv.length){
+    h+='<div class="muted" style="margin:0 0 6px">施設台帳への反映待ち（'+pv.length+'件・10分前後で反映されます。反映後に活動を記録できます）</div>'
+      +pv.map(p=>`<div class="card fitem pending-fac" data-pending="1" style="opacity:.75">
+        <div style="min-width:0"><div class="nm">${esc(p.name)}</div>
+        <div class="sub">${esc(p.area)}${p.type?' / '+esc(p.type):''}${p.tel?' / '+esc(p.tel):''}</div></div>
+        <div class="sp" style="flex:1"></div><span class="pill st-none">反映待ち</span></div>`).join('');
+  }
+  const unlinked=cards.filter(c=>!(c.facilityKey||'')).length;
+  if(unlinked){
+    h+=`<div class="muted" style="margin:8px 0">施設が未設定の名刺が ${unlinked} 枚あります。名刺を編集して「施設」を選ぶと、その施設の営業活動に出てきます（施設を選ばない名刺はこの一覧に出ません）。</div>`;
+  }
+  return h;
+}
+
 function renderFacilities(){
   const area=$('#facArea2');
+  const qx=($('#facQ').value||'').trim().toLowerCase();
   if(!facilities.length){
     $('#facCount').textContent='';
-    area.innerHTML='<div class="muted" style="padding:24px;text-align:center">施設リストはまだ同期されていません</div>';
+    area.innerHTML=facExtraHtml(qx)+'<div class="muted" style="padding:24px;text-align:center">施設リストはまだ同期されていません</div>';
     return;
   }
   const q=$('#facQ').value.trim().toLowerCase();
@@ -1256,8 +1287,8 @@ function renderFacilities(){
     hit.sort((a,b)=> String(a.name||'').localeCompare(String(b.name||''),'ja'));
   }
   $('#facCount').textContent=`全 ${facilities.length} 施設`+((q||fa||ft||fs)?`（${hit.length} 件ヒット）`:'');
-  if(!hit.length){ area.innerHTML='<div class="muted" style="padding:24px;text-align:center">該当する施設がありません</div>'; return; }
-  area.innerHTML=hit.map(f=>`
+  if(!hit.length){ area.innerHTML=facExtraHtml(q)+'<div class="muted" style="padding:24px;text-align:center">該当する施設がありません</div>'; return; }
+  area.innerHTML=facExtraHtml(q)+hit.map(f=>`
     <div class="card fitem" data-id="${esc(f.id)}">
       <div style="min-width:0">
         <div class="nm">${esc(f.name||'(名称未設定)')}</div>
@@ -1346,9 +1377,10 @@ async function renderActivityHistory(fkey,box){
       return `<div class="act">
         <div class="hd">${esc(a.date||'')}　${esc(a.kind||'')}　<span class="pill ${stageCls(a.stage)}">${esc(stageLabel(a.stage))}</span></div>
         <div class="bd">${who?'相手：'+esc(who)+'\n':''}${a.memo?esc(a.memo)+'\n':''}${a.nextAction?'次：'+esc(a.nextAction)+(a.nextActionDate?'（'+esc(a.nextActionDate)+'）':''):''}</div>
-        <div class="bd" style="font-size:11px">${esc((a.createdBy&&a.createdBy.name)||'')} / ${esc(sync)}</div>
+        <div class="bd" style="font-size:11px">${esc((a.createdBy&&a.createdBy.name)||'')} / ${esc(sync)}${a.editedAt?' / 修正済':''}${actEditBtn(a)}</div>
       </div>`;
     }).join('');
+    bindActEdit(box,rows,()=>renderActivityHistory(fkey,box));
   }catch(e){ box.textContent='活動履歴の取得に失敗しました（'+(e.code||e.message)+'）'; }
 }
 
@@ -1432,6 +1464,98 @@ async function saveActivity(e,overlay){
   }finally{ btn.disabled=false; btn.textContent='保存する'; }
 }
 
+// ===== 活動記録の修正（保存後の編集・2026-12-24）=====
+// 編集できるのは作成者本人と管理者（firestore.rules.activities.next の update 条件と同じ）。
+// 更新するのは日付・種別・会った人・ステージ・次アクション・メモだけ。施設・作成者・同期状態は触らない。
+function actEditBtn(a){
+  const m=MA();
+  if(!m||typeof m.canEditActivity!=='function'||!currentUser||!m.canEditActivity(a,currentUser,userRole==='admin')) return '';
+  return ` <button type="button" class="btn sec sm act-edit-btn" data-act-id="${esc(a.id)}" style="margin-left:8px;padding:2px 10px">修正</button>`;
+}
+function bindActEdit(box,rows,onDone){
+  box.querySelectorAll('.act-edit-btn[data-act-id]').forEach(b=>{
+    b.addEventListener('click',()=>{
+      const a=rows.find(x=>x.id===b.dataset.actId); if(a) openActivityEdit(a,onDone);
+    });
+  });
+}
+
+window.openActivityEdit=function(a,onDone){
+  const mine=cardsOfFacility(a.facilityKey||'');
+  const picked=new Set((a.attendees||[]).map(p=>p.cardId).filter(Boolean));
+  const mineIds=new Set(mine.map(c=>c.id));
+  // 名刺に紐づかない人・施設の名刺から外れた人は手入力欄に戻す（cardId があれば保持）
+  const manual=(a.attendees||[]).filter(p=>!p.cardId||!mineIds.has(p.cardId));
+  const synced=a.syncState&&a.syncState.status==='synced';
+  const m=document.createElement('div'); m.className='overlay'; m.onclick=e=>{if(e.target===m)m.remove();};
+  m.innerHTML=`<div class="modal pad">
+    <h2 style="margin:0 0 2px;font-size:18px">活動記録を修正</h2>
+    <p class="muted" style="margin:0 0 14px">${esc(a.facilityName||'')}</p>
+    <form id="actEditForm">
+      <div class="fg"><label class="f">日付</label><input name="date" type="date" value="${esc(a.date||'')}" required></div>
+      <div class="fg"><label class="f">種別</label>
+        <div class="kindrow">${kindList().map(k=>
+          `<label><input type="radio" name="kind" value="${esc(k)}"${k===a.kind?' checked':''}><span>${esc(k)}</span></label>`).join('')}</div></div>
+      <div class="fg"><label class="f">会った人（0人でも保存できます）</label>
+        ${mine.map(c=>
+          `<label class="chk"><input type="checkbox" class="att" value="${esc(c.id)}" data-name="${esc(c.name||'')}" data-title="${esc(c.title||'')}"${picked.has(c.id)?' checked':''}>
+            <span>${esc(c.name||'(無名)')}${c.title?' <span class="muted">'+esc(c.title)+'</span>':''}</span></label>`).join('')}
+        <div id="manualBoxE">${manual.map(p=>`<div class="grid2" style="margin-bottom:8px" data-cardid="${esc(p.cardId||'')}"><input class="mname" placeholder="氏名" value="${esc(p.name||'')}"><input class="mtitle" placeholder="役職（任意）" value="${esc(p.title||'')}"></div>`).join('')}</div>
+        <button type="button" class="btn sec sm" id="addManualE" style="width:100%">＋ 名刺に無い人を追加</button>
+      </div>
+      <div class="fg"><label class="f">ステージ</label>
+        <select name="stage">${stageList().map(x=>`<option${stageLabel(a.stage)===x?' selected':''}>${esc(x)}</option>`).join('')}</select></div>
+      <div class="fg"><label class="f">次アクション</label><input name="nextAction" value="${esc(a.nextAction||'')}"></div>
+      <div class="fg"><label class="f">次アクション期日</label><input name="nextActionDate" type="date" value="${esc(a.nextActionDate||'')}"></div>
+      <div class="fg"><label class="f">メモ</label><textarea name="memo">${esc(a.memo||'')}</textarea></div>
+      <p class="muted" style="margin:0 0 8px">${synced?'この記録は商談ログへ同期済みです。修正はこのアプリの記録に反映されますが、商談ログのスプレッドシートは自動では書き換わりません（管理部へお知らせください）。':'この記録はまだ商談ログへ同期されていません。'}</p>
+      <div id="actEditErr" class="dupbox hidden"></div>
+      <div class="row" style="gap:8px;margin-top:6px">
+        <button type="button" class="btn sec act-edit-cancel" style="flex:1">キャンセル</button>
+        <button type="submit" class="btn" style="flex:2" id="actEditSave">修正を保存</button>
+      </div>
+    </form></div>`;
+  $('#detailMount').appendChild(m);
+  m.querySelector('.act-edit-cancel').addEventListener('click',()=>m.remove());
+  m.querySelector('#addManualE').addEventListener('click',()=>{
+    const d=document.createElement('div'); d.className='grid2'; d.style.marginBottom='8px';
+    d.innerHTML='<input class="mname" placeholder="氏名"><input class="mtitle" placeholder="役職（任意）">';
+    m.querySelector('#manualBoxE').appendChild(d);
+  });
+  m.querySelector('#actEditForm').addEventListener('submit',e=>saveActivityEdit(e,m,a,onDone));
+};
+
+async function saveActivityEdit(e,overlay,a,onDone){
+  e.preventDefault();
+  const form=e.target, btn=overlay.querySelector('#actEditSave'), err=overlay.querySelector('#actEditErr');
+  err.classList.add('hidden');
+  const api=MA();
+  if(!api||typeof api.buildActivityUpdate!=='function'){ err.textContent='読み込みが完了していません。画面を再読み込みしてからもう一度お試しください。'; err.classList.remove('hidden'); return; }
+  const attendees=[
+    ...[...overlay.querySelectorAll('.att:checked')].map(c=>({cardId:c.value,name:c.dataset.name,title:c.dataset.title})),
+    ...[...overlay.querySelectorAll('#manualBoxE .grid2')].map(r=>({
+      cardId:r.dataset.cardid||'', name:r.querySelector('.mname').value, title:r.querySelector('.mtitle').value }))
+  ];
+  let upd;
+  try{
+    upd=api.buildActivityUpdate({
+      date:form.date.value, kind:(form.querySelector('input[name=kind]:checked')||{}).value,
+      attendees, stage:form.stage.value,
+      nextAction:form.nextAction.value, nextActionDate:form.nextActionDate.value, memo:form.memo.value,
+      user:{email:currentUser.email,name:currentUser.displayName||currentUser.email}
+    },{serverTimestamp:()=>firebase.firestore.FieldValue.serverTimestamp()});
+  }catch(ex){ err.textContent=ex.message; err.classList.remove('hidden'); return; }
+  btn.disabled=true; btn.textContent='保存中…';
+  try{
+    await db.collection('activities').doc(a.id).update(upd);
+    overlay.remove();
+    toast('活動記録を修正しました');
+    if(onDone) onDone();
+  }catch(ex){
+    err.textContent='保存失敗: '+(ex.code||ex.message); err.classList.remove('hidden');
+  }finally{ btn.disabled=false; btn.textContent='修正を保存'; }
+}
+
 // ===== 最近の記録（施設をまたいだ一覧）=====
 // 連〈れん〉が動くまでは、営業は自分の入力が入ったかをここで確かめ、管理部はここから商談ログへ転記する。
 // 並べ替えは createdAt の単一フィールド（複合インデックス不要）。失敗したら手元で並べ替える。
@@ -1458,9 +1582,10 @@ async function renderRecent(){
       return `<div class="act">
         <div class="hd">${esc(a.date||'')}　${esc(a.facilityName||'')}　${esc(a.kind||'')}</div>
         <div class="bd">${who?'相手：'+esc(who)+'\n':''}${a.memo?esc(a.memo)+'\n':''}${a.nextAction?'次：'+esc(a.nextAction)+(a.nextActionDate?'（'+esc(a.nextActionDate)+'）':''):''}</div>
-        <div class="bd" style="font-size:11px">${esc((a.createdBy&&a.createdBy.name)||'')}</div>
+        <div class="bd" style="font-size:11px">${esc((a.createdBy&&a.createdBy.name)||'')}${a.editedAt?' / 修正済':''}${actEditBtn(a)}</div>
       </div>`;
     }).join('');
+    bindActEdit(box,rows,renderRecent);
   }catch(e){ box.className='muted'; box.textContent='最近の記録の取得に失敗しました（'+(e.code||e.message)+'）'; }
 }
 

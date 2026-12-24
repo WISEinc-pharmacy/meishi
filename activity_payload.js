@@ -240,3 +240,78 @@ export function buildActivityPayload(input, opts = {}) {
   if (facilityId) payload.facilityId = facilityId;
   return payload;
 }
+
+// =============================================================================
+// 2026-12-24 追加（要望: 保存済みの営業活動報告を修正できるようにする）
+// =============================================================================
+
+/**
+ * 活動記録を編集できる人か。作成者本人（createdBy.email 一致）または管理者。
+ * firestore.rules.activities.next の update 条件と同じ判定（UIの表示用。最終判定はrules）。
+ */
+export function canEditActivity(activity, user, isAdmin) {
+  const email = String((user && user.email) || '').trim().toLowerCase();
+  if (!email || !activity) return false;
+  if (isAdmin) return true;
+  const owner = String((activity.createdBy && activity.createdBy.email) || '').trim().toLowerCase();
+  return !!owner && owner === email;
+}
+
+/** 編集で書き換えてよい項目（これ以外は update に含めない＝作成者・施設・同期状態は不変） */
+export const ACTIVITY_EDITABLE_KEYS = ['date', 'kind', 'attendees', 'stage', 'nextAction', 'nextActionDate', 'memo'];
+/** 編集時に付ける監査項目 */
+export const ACTIVITY_EDIT_META_KEYS = ['editedAt', 'editedBy'];
+
+/**
+ * 保存済み活動を更新するための差分オブジェクトを作る（純粋関数）。
+ * facilityKey / facilityName / createdBy / createdAt / syncState は含めない。
+ * 入力の検証は buildActivityPayload と同じ規則（日付・種別・期日）。
+ *
+ * @param {object} input  date, kind, attendees, stage, nextAction, nextActionDate, memo, user{email,name}
+ * @param {object} opts   serverTimestamp 関数
+ */
+export function buildActivityUpdate(input, opts = {}) {
+  const i = input || {};
+  const serverTimestamp = typeof opts.serverTimestamp === 'function' ? opts.serverTimestamp : () => null;
+
+  const date = String(i.date == null ? '' : i.date).trim();
+  if (!isDateString(date)) throw new Error('日付が不正です（YYYY-MM-DD）: ' + date);
+  const kind = String(i.kind == null ? '' : i.kind).trim();
+  if (!ACTIVITY_KINDS.includes(kind)) throw new Error('種別が不正です: ' + kind);
+  const email = String((i.user && i.user.email) || '').trim();
+  if (!email) throw new Error('ログイン情報が取れません（editedBy.email は必須）');
+  const nextActionDate = String(i.nextActionDate == null ? '' : i.nextActionDate).trim();
+  if (nextActionDate && !isDateString(nextActionDate)) {
+    throw new Error('次アクション期日が不正です（YYYY-MM-DD）: ' + nextActionDate);
+  }
+  return {
+    date,
+    kind,
+    attendees: normalizeAttendees(i.attendees),
+    stage: normalizeStage(i.stage),
+    nextAction: String(i.nextAction == null ? '' : i.nextAction).trim(),
+    nextActionDate,
+    memo: String(i.memo == null ? '' : i.memo).trim(),
+    editedAt: serverTimestamp(),
+    editedBy: { email, name: String((i.user && i.user.name) || email).trim() }
+  };
+}
+
+/**
+ * 名刺登録 → 営業活動リストの連動で、利用者に見せる状態を判定する（純粋関数）。
+ *   facilities（台帳反映済み）に無い pending の facility_requests は「反映待ち」として並べる。
+ *   同じ施設キーが facilities に既にあるものは出さない。
+ */
+export function pendingFacilityRows(requests, facilities) {
+  const have = new Set((facilities || []).map(f => facilityKeyOf((f && (f.name || f.id)) || '')));
+  const seen = new Set();
+  const out = [];
+  for (const r of requests || []) {
+    if (!r || r.status !== 'pending') continue;
+    const key = facilityKeyOf(r.name || '');
+    if (!key || have.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id: 'req:' + (r.id || key), name: String(r.name), area: r.area || '', type: r.kubun || '', tel: r.phone || '', pending: true });
+  }
+  return out;
+}

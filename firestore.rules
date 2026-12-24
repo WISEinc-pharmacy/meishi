@@ -114,9 +114,19 @@ service cloud.firestore {
       allow create: if isSignedIn()
                     && request.resource.data.syncState.status == 'pending'
                     && request.resource.data.createdBy.email == em();
+      // 2026-12-24 案: 保存後の修正を「作成者本人 または 管理者」に限定し、書換え可能な項目を固定する。
+      // ・変更してよいのは本文項目＋editedAt/editedBy（監査）だけ。施設・作成者・作成時刻・同期状態は不変
+      // ・editedBy.email は操作者本人のメールに限定（なりすまし防止）
+      // 現行ルール（作成者本人のみ・項目制限なし）からの差分＝管理者追加と項目固定
       allow update: if isSignedIn()
-                    && resource.data.createdBy.email == em()
-                    && request.resource.data.syncState == resource.data.syncState;
+                    && (resource.data.createdBy.email == em() || isAdmin())
+                    && request.resource.data.syncState == resource.data.syncState
+                    && request.resource.data.createdBy == resource.data.createdBy
+                    && request.resource.data.createdAt == resource.data.createdAt
+                    && request.resource.data.facilityKey == resource.data.facilityKey
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['date', 'kind', 'attendees', 'stage', 'nextAction', 'nextActionDate', 'memo', 'editedAt', 'editedBy'])
+                    && request.resource.data.editedBy.email == em();
       allow delete: if isAdmin();
     }
   }

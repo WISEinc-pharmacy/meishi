@@ -57,8 +57,12 @@ function testSavePath() {
   assert.match(cardSave, /newFacility=api\.buildFacilityRequest\(/);
 
   const facilityRule = sectionFrom(rules, 'match /facility_requests/{id}', 'match /facility_field_updates/{id}');
-  assert.match(facilityRule, /request\.resource\.data\.status == 'pending'/);
-  assert.match(facilityRule, /request\.resource\.data\.createdBy == request\.auth\.token\.email/);
+  // 12/22 強化後: 検査は validFacilityRequest(d) 関数に集約し、create は canEdit() とその関数を要求する
+  assert.match(facilityRule, /allow create: if canEdit\(\) && validFacilityRequest\(request\.resource\.data\)/);
+  const validFn = sectionFrom(rules, 'function validFacilityRequest(d)', 'match /facility_requests/{id}');
+  assert.match(validFn, /d\.status == 'pending'/);
+  assert.match(validFn, /d\.createdBy == request\.auth\.token\.email/);
+  assert.match(validFn, /d\.createdAt == request\.time/);
 }
 
 function sectionFrom(source, start, end) {
